@@ -20,6 +20,8 @@ final class Vid {
     int cache;
     /** The channel auto-caches its oldest unwatched videos. */
     boolean auto;
+    /** Search results only: a feed row exists for it. */
+    boolean known;
 
     Vid() {}
 

@@ -392,6 +392,30 @@ final class Db extends SQLiteOpenHelper {
         }
     }
 
+    /**
+     * Marks search results with what the database knows: watched and resume position from
+     * {@code state}, and {@code known} when a {@code vid} row exists (it is in the feed).
+     */
+    synchronized void markKnown(List<Vid> vids) {
+        if (vids.isEmpty()) return;
+        java.util.Map<String, Vid> by = new java.util.HashMap<>();
+        for (Vid v : vids) by.put(v.id, v);
+        String[] ids = by.keySet().toArray(new String[0]);
+        StringBuilder in = new StringBuilder("?");
+        for (int i = 1; i < ids.length; i++) in.append(",?");
+        SQLiteDatabase db = getReadableDatabase();
+        Cursor c = db.rawQuery("SELECT id FROM vid WHERE id IN (" + in + ")", ids);
+        try { while (c.moveToNext()) by.get(c.getString(0)).known = true; } finally { c.close(); }
+        c = db.rawQuery("SELECT id, watched, pos FROM state WHERE id IN (" + in + ")", ids);
+        try {
+            while (c.moveToNext()) {
+                Vid v = by.get(c.getString(0));
+                v.watched = c.getInt(1) != 0;
+                v.pos = c.getInt(2);
+            }
+        } finally { c.close(); }
+    }
+
     /** True when we have never seen this id -- used to decide whether a browse call is needed. */
     synchronized boolean isKnown(String id) {
         Cursor c = getReadableDatabase().rawQuery("SELECT 1 FROM vid WHERE id=? LIMIT 1",

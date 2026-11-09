@@ -89,6 +89,7 @@ public final class Search extends Activity implements View.OnClickListener,
                 String error = null;
                 try {
                     results = Yt.search(q);
+                    Db.get(Search.this).markKnown(results);
                 } catch (Exception e) {
                     results = new ArrayList<>();
                     error = String.valueOf(e.getMessage());
@@ -114,19 +115,23 @@ public final class Search extends Activity implements View.OnClickListener,
         }
     };
 
-    /** The plus: this one video joins the feed, dated now so it sits at the top. */
+    /**
+     * The plus: this one video joins the feed, dated by its upload. Search only says "3 years
+     * ago", so that estimate goes in first and the channel's RSS, which carries the exact time
+     * for its 15 newest uploads, corrects it afterwards. Without either, it is dated now.
+     */
     @Override
     public void onClick(View v) {
         final Vid vid = (Vid) v.getTag();
         if (vid == null) return;
         final Db db = Db.get(this);
-        if (added.contains(vid.id) || db.isKnown(vid.id)) {
+        if (vid.known || added.contains(vid.id) || db.isKnown(vid.id)) {
             added.add(vid.id);
             adapter.notifyDataSetChanged();
             toast("Already in the feed");
             return;
         }
-        vid.pub = System.currentTimeMillis();
+        if (vid.pub <= 0) vid.pub = System.currentTimeMillis();
         db.putVideos(java.util.Collections.singletonList(vid));
         Sync.feedVersion++;
         added.add(vid.id);
@@ -135,8 +140,28 @@ public final class Search extends Activity implements View.OnClickListener,
         // Ready before it is tapped, like anything else in the feed.
         Heads.enqueue(this, java.util.Collections.singletonList(vid.id));
         new Thread(new Runnable() {
-            @Override public void run() { Sponsor.fetchAndStore(Search.this, vid.id); }
+            @Override public void run() {
+                exactDate(db, vid);
+                Sponsor.fetchAndStore(Search.this, vid.id);
+            }
         }, "sb").start();
+    }
+
+    private static void exactDate(Db db, Vid vid) {
+        if (vid.chanId.isEmpty()) return;
+        try {
+            for (Vid r : Yt.rss(vid.chanId)) {
+                if (!r.id.equals(vid.id) || r.pub <= 0 || r.pub == vid.pub) continue;
+                vid.pub = r.pub;
+                if (db.isKnown(vid.id)) {
+                    db.putVideos(java.util.Collections.singletonList(vid));
+                    Sync.feedVersion++;
+                }
+                return;
+            }
+        } catch (Exception e) {
+            Dbg.i("search add: no exact date for " + vid.id + ": " + e.getClass().getSimpleName());
+        }
     }
 
     /** Long press on the plus: subscribe to the channel, after asking. */
@@ -188,7 +213,6 @@ public final class Search extends Activity implements View.OnClickListener,
                 // One action per result, where the feed has its watched button: add to the
                 // feed (tap), or subscribe to the channel (long press, confirmed).
                 convert.findViewById(R.id.btn_cache).setVisibility(View.GONE);
-                convert.findViewById(R.id.progress).setVisibility(View.GONE);
                 ImageView add = convert.findViewById(R.id.btn_watch);
                 add.setContentDescription("Add to feed");
                 add.setOnClickListener(Search.this);
@@ -197,14 +221,25 @@ public final class Search extends Activity implements View.OnClickListener,
             Vid v = items.get(position);
             ImageView add = convert.findViewById(R.id.btn_watch);
             add.setTag(v);
-            boolean inFeed = added.contains(v.id);
+            boolean inFeed = v.known || added.contains(v.id);
             add.setImageResource(inFeed ? R.drawable.ic_check : R.drawable.ic_plus);
             add.setImageTintList(inFeed ? TINT_ACTIVE : TINT_IDLE);
             ((TextView) convert.findViewById(R.id.title)).setText(v.title);
             ((TextView) convert.findViewById(R.id.chan)).setText(v.chan);
-            ((TextView) convert.findViewById(R.id.meta)).setText(v.views);
+            ((TextView) convert.findViewById(R.id.meta)).setText(v.watched
+                    ? (v.views.isEmpty() ? "Watched" : "Watched · " + v.views) : v.views);
             TextView dur = convert.findViewById(R.id.dur);
             dur.setText(Feed.clock(v.dur));
+            // As in the feed: watched dimmed, a resume position as the bar along the bottom.
+            float alpha = v.watched ? 0.45f : 1f;
+            convert.findViewById(R.id.thumb).setAlpha(alpha);
+            convert.findViewById(R.id.title).setAlpha(alpha);
+            dur.setAlpha(alpha);
+            View progress = convert.findViewById(R.id.progress);
+            float frac = v.dur > 0 ? Math.min(1f, v.pos / (v.dur * 1000f)) : 0f;
+            progress.setPivotX(0);
+            progress.setScaleX(frac);
+            progress.setVisibility(!v.watched && frac > 0.005f ? View.VISIBLE : View.GONE);
             Thumbs.into((ImageView) convert.findViewById(R.id.thumb), v.id);
             return convert;
         }

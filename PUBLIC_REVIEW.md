@@ -1,6 +1,6 @@
 # Release review
 
-Reviewed commit: `8a494047d5f303ca4b22d5b9d04a97bbd88ed1e2`
+Reviewed commit: `86d3a66ba8662f82f6a569f0b01e46a0248bc751`
 
 Scope: feed, search, playback, offline viewing, SponsorBlock, and reliability fixes.
 Privacy: empty subscriptions; no credentials, signing key or reporting endpoint. Screenshots show generic search.

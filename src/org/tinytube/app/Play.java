@@ -73,6 +73,10 @@ public final class Play extends Activity implements Engine.Listener, SurfaceHold
     /** Playback ran off the end; the next seek or play restarts the decoders. */
     private boolean ended;
     private boolean scrubbing;
+    /** Seek-bar gesture state: the touch is on the dot, its offset to it, progress at its start. */
+    private boolean seekGrab;
+    private float seekShiftX;
+    private int scrubFromMs;
     /**
      * A seek was issued and the seek bar is pinned to its target until the clock lands there.
      * Without this the ticker repaints the thumb from positionUs(), which still reads the old
@@ -709,7 +713,45 @@ public final class Play extends Activity implements Engine.Listener, SurfaceHold
         engine.seekTo(clamped);
     }
 
+    /**
+     * The seek bar only answers a finger that lands on its dot, and only while the controls are
+     * showing (the maintainer, 2026-11-06). Hidden controls are merely transparent, so a swipe along the
+     * bottom edge used to scrub through a video nobody could see; a touch anywhere on the track
+     * jumped there. Every other touch goes on to the root's gestures, as if the bar were not
+     * there. An accepted drag is shifted so the dot stays under the finger instead of snapping
+     * to it.
+     */
+    private void setUpSeekGate() {
+        final View root = findViewById(R.id.root);
+        final float slop = 28 * getResources().getDisplayMetrics().density;
+        seek.setOnTouchListener(new View.OnTouchListener() {
+            @Override
+            public boolean onTouch(View v, MotionEvent e) {
+                if (e.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                    float cx = seek.getThumb().getBounds().exactCenterX()
+                            + seek.getPaddingLeft() - seek.getThumbOffset();
+                    seekGrab = controlsShownAt != 0 && Math.abs(e.getX() - cx) <= slop;
+                    seekShiftX = cx - e.getX();
+                }
+                MotionEvent c = MotionEvent.obtain(e);
+                if (seekGrab) {
+                    c.offsetLocation(seekShiftX, 0);
+                    seek.onTouchEvent(c);
+                } else {
+                    int[] a = new int[2], b = new int[2];
+                    seek.getLocationInWindow(a);
+                    root.getLocationInWindow(b);
+                    c.offsetLocation(a[0] - b[0], a[1] - b[1]);
+                    handleDrag(root, c);
+                }
+                c.recycle();
+                return true;
+            }
+        });
+    }
+
     private void setUpSeekBar() {
+        setUpSeekGate();
         seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override
             public void onProgressChanged(SeekBar bar, int value, boolean fromUser) {
@@ -720,11 +762,15 @@ public final class Play extends Activity implements Engine.Listener, SurfaceHold
             public void onStartTrackingTouch(SeekBar bar) {
                 scrubbing = true;
                 controlsShownAt = Long.MAX_VALUE;
+                scrubFromMs = bar.getProgress();
             }
 
             @Override
             public void onStopTrackingTouch(SeekBar bar) {
                 scrubbing = false;
+                // A touch on the dot that did not move it is not a seek: flushing the decoders
+                // for the same position would only stall the picture.
+                if (Math.abs(bar.getProgress() - scrubFromMs) < 1000) { showControls(); return; }
                 armSkips();          // a deliberate seek re-arms every segment
                 issueSeek(bar.getProgress() * 1000L);
                 showControls();
