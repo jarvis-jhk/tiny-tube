@@ -366,6 +366,10 @@ public final class Play extends Activity implements Engine.Listener, SurfaceHold
                         }
                     });
                 } catch (final Exception e) {
+                    if (e instanceof Yt.Blocked) {
+                        Db.get(Play.this).setBlocked(videoId, true);    // gone from the feed
+                        Sync.feedVersion++;
+                    }
                     main.post(new Runnable() {
                         @Override public void run() { onError(String.valueOf(e.getMessage())); }
                     });

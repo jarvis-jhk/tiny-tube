@@ -40,7 +40,7 @@ final class Db extends SQLiteOpenHelper {
         return instance;
     }
 
-    static final int VERSION = 10;
+    static final int VERSION = 11;
 
     private Db(Context ctx) { this(ctx, "tinytube.db"); }
     Db(Context ctx, String path) { super(ctx, path, null, VERSION); }
@@ -63,7 +63,7 @@ final class Db extends SQLiteOpenHelper {
     public void onCreate(SQLiteDatabase db) {
         db.execSQL("CREATE TABLE vid ("
                 + "id TEXT PRIMARY KEY, chan_id TEXT, chan TEXT, title TEXT,"
-                + "dur INTEGER, pub INTEGER, views TEXT, thumb TEXT)");
+                + "dur INTEGER, pub INTEGER, views TEXT, thumb TEXT, blocked INTEGER DEFAULT 0)");
         db.execSQL("CREATE INDEX vid_pub ON vid (pub DESC)");
         db.execSQL("CREATE TABLE state ("
                 + "id TEXT PRIMARY KEY, watched INTEGER DEFAULT 0, pos INTEGER DEFAULT 0,"
@@ -92,6 +92,7 @@ final class Db extends SQLiteOpenHelper {
         // Downloads deferred for a day by builds that could not get past the first-minute
         // refusal (CLAUDE.md item 20) are due now, under the probe that can.
         if (from == 9) db.execSQL("UPDATE retry SET at=0");
+        if (from < 11) db.execSQL("ALTER TABLE vid ADD COLUMN blocked INTEGER DEFAULT 0");
     }
 
     /** Channels subscribed to from search, on top of the compiled-in list. */
@@ -189,7 +190,7 @@ final class Db extends SQLiteOpenHelper {
         Cursor c = getReadableDatabase().rawQuery(
                 "SELECT a.chan_id FROM auto a WHERE EXISTS"
                         + " (SELECT 1 FROM vid v LEFT JOIN state s ON s.id=v.id"
-                        + " WHERE v.chan_id=a.chan_id AND IFNULL(s.watched,0)=0"
+                        + " WHERE v.chan_id=a.chan_id AND IFNULL(s.watched,0)=0 AND " + PLAYABLE
                         + " AND IFNULL(s.cache,0)!=" + CACHE_SKIP + ")", null);
         List<String> out = new ArrayList<>();
         try { while (c.moveToNext()) out.add(c.getString(0)); } finally { c.close(); }
@@ -203,7 +204,7 @@ final class Db extends SQLiteOpenHelper {
     synchronized List<Vid> autoOldest(String chanId, int n) {
         Cursor c = getReadableDatabase().rawQuery(
                 "SELECT v.id, IFNULL(s.cache,0) FROM vid v LEFT JOIN state s ON s.id = v.id"
-                        + " WHERE v.chan_id = ? AND IFNULL(s.watched,0) = 0"
+                        + " WHERE v.chan_id = ? AND IFNULL(s.watched,0) = 0 AND " + PLAYABLE
                         + " AND IFNULL(s.cache,0) != " + CACHE_SKIP
                         + " ORDER BY v.pub ASC LIMIT " + n, new String[]{chanId});
         List<Vid> out = new ArrayList<>();
@@ -219,11 +220,17 @@ final class Db extends SQLiteOpenHelper {
         return out;
     }
 
-    /** Every unwatched feed video with its resume position, newest first. */
+    /**
+     * Every unwatched feed video with its resume position, newest first. A blocked one comes
+     * back once its mark is a day old, so the heads backfill asks again: members-first videos
+     * go public after a few days.
+     */
     synchronized List<Vid> unwatchedWithPos() {
         Cursor c = getReadableDatabase().rawQuery(
                 "SELECT v.id, IFNULL(s.pos,0) FROM vid v LEFT JOIN state s ON s.id = v.id"
-                        + " WHERE IFNULL(s.watched,0) = 0 ORDER BY v.pub DESC", null);
+                        + " WHERE IFNULL(s.watched,0) = 0 AND IFNULL(v.blocked,0) < "
+                        + (System.currentTimeMillis() - BLOCK_RECHECK_MS)
+                        + " ORDER BY v.pub DESC", null);
         List<Vid> out = new ArrayList<>();
         try {
             while (c.moveToNext()) {
@@ -245,7 +252,8 @@ final class Db extends SQLiteOpenHelper {
         Cursor c = getReadableDatabase().rawQuery(
                 "SELECT v.id FROM vid v LEFT JOIN state s ON s.id = v.id"
                         + " LEFT JOIN sb ON sb.id = v.id"
-                        + " WHERE IFNULL(s.watched,0) = 0 AND " + Sponsor.dueSql(now)
+                        + " WHERE IFNULL(s.watched,0) = 0 AND " + PLAYABLE
+                        + " AND " + Sponsor.dueSql(now)
                         + " ORDER BY IFNULL(sb.at,0) ASC LIMIT " + n, null);
         List<String> out = new ArrayList<>();
         try { while (c.moveToNext()) out.add(c.getString(0)); } finally { c.close(); }
@@ -395,6 +403,7 @@ final class Db extends SQLiteOpenHelper {
     /**
      * Marks search results with what the database knows: watched and resume position from
      * {@code state}, and {@code known} when a {@code vid} row exists (it is in the feed).
+     * Results the feed has marked {@link #setBlocked blocked} are removed from the list.
      */
     synchronized void markKnown(List<Vid> vids) {
         if (vids.isEmpty()) return;
@@ -404,8 +413,14 @@ final class Db extends SQLiteOpenHelper {
         StringBuilder in = new StringBuilder("?");
         for (int i = 1; i < ids.length; i++) in.append(",?");
         SQLiteDatabase db = getReadableDatabase();
-        Cursor c = db.rawQuery("SELECT id FROM vid WHERE id IN (" + in + ")", ids);
-        try { while (c.moveToNext()) by.get(c.getString(0)).known = true; } finally { c.close(); }
+        Cursor c = db.rawQuery("SELECT id, IFNULL(blocked,0) FROM vid WHERE id IN (" + in + ")", ids);
+        try {
+            while (c.moveToNext()) {
+                Vid v = by.get(c.getString(0));
+                v.known = true;
+                if (c.getLong(1) != 0) vids.remove(v);
+            }
+        } finally { c.close(); }
         c = db.rawQuery("SELECT id, watched, pos FROM state WHERE id IN (" + in + ")", ids);
         try {
             while (c.moveToNext()) {
@@ -416,12 +431,29 @@ final class Db extends SQLiteOpenHelper {
         } finally { c.close(); }
     }
 
+    /**
+     * Marks a feed video as needing a login -- members-only or age-restricted, which no
+     * anonymous client plays (the maintainer, 2026-12-14) -- or clears that once it played. A marked video
+     * is hidden from the feed, from search and from auto-caching, and asked about again a day
+     * later.
+     */
+    synchronized void setBlocked(String id, boolean blocked) {
+        getWritableDatabase().execSQL(blocked
+                        ? "UPDATE vid SET blocked=" + System.currentTimeMillis() + " WHERE id=?"
+                        : "UPDATE vid SET blocked=0 WHERE id=? AND blocked!=0",
+                new Object[]{id});
+    }
+
     /** True when we have never seen this id -- used to decide whether a browse call is needed. */
     synchronized boolean isKnown(String id) {
         Cursor c = getReadableDatabase().rawQuery("SELECT 1 FROM vid WHERE id=? LIMIT 1",
                 new String[]{id});
         try { return c.moveToFirst(); } finally { c.close(); }
     }
+
+    /** Not marked {@link #setBlocked blocked}; for queries joining {@code vid v}. */
+    private static final String PLAYABLE = "IFNULL(v.blocked,0) = 0";
+    private static final long BLOCK_RECHECK_MS = 24 * 3600_000L;
 
     /** Feed views, in filter-button order after the online default. */
     static final int VIEW_UNWATCHED = 0, VIEW_ALL = 1, VIEW_OFFLINE = 2, VIEW_READY = 3;
@@ -443,12 +475,13 @@ final class Db extends SQLiteOpenHelper {
      *             the ones that play with no network.
      */
     synchronized List<Vid> feed(int view) {
-        String where = view == VIEW_ALL ? ""
+        String where = view == VIEW_ALL ? " WHERE " + PLAYABLE
                 : view == VIEW_OFFLINE ? " WHERE IFNULL(s.cache,0) = " + CACHE_DONE
                 : view == VIEW_READY ? " WHERE IFNULL(s.cache,0) = " + CACHE_DONE
-                        + " OR (IFNULL(s.watched,0) = 0 AND (IFNULL(s.pos,0) > " + STARTED_MS
+                        + " OR (IFNULL(s.watched,0) = 0 AND " + PLAYABLE
+                        + " AND (IFNULL(s.pos,0) > " + STARTED_MS
                         + " OR NOT EXISTS(SELECT 1 FROM auto a WHERE a.chan_id = v.chan_id)))"
-                : " WHERE IFNULL(s.watched,0) = 0 OR IFNULL(s.cache,0) IN ("
+                : " WHERE (IFNULL(s.watched,0) = 0 AND " + PLAYABLE + ") OR IFNULL(s.cache,0) IN ("
                         + CACHE_BUSY + "," + CACHE_DONE + ")";
         String sql = "SELECT v.id, v.chan_id, v.chan, v.title, v.dur, v.pub, v.views, v.thumb,"
                 + " IFNULL(s.watched,0), IFNULL(s.pos,0), IFNULL(s.cache,0),"

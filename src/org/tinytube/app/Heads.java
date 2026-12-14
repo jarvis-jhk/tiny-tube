@@ -127,7 +127,16 @@ final class Heads {
     /** Resolves and fetches whatever this video lacks on disk for this position. Blocking. */
     private static void fetch(Context ctx, String id, int posMs) {
         try {
-            Yt.Media m = Yt.serving(ctx, id, false);
+            Yt.Media m;
+            try {
+                m = Yt.serving(ctx, id, false);
+            } catch (Yt.Blocked e) {
+                Dbg.v("heads: " + id + " is a " + e.getMessage() + ", hiding it");
+                Db.get(ctx).setBlocked(id, true);
+                Sync.feedVersion++;
+                return;
+            }
+            Db.get(ctx).setBlocked(id, false);                    // a day-old mark, re-asked
             File v = prefixFile(ctx, id, m.video, true), a = prefixFile(ctx, id, m.audio, false);
             if (!v.exists() || !a.exists()) {
                 delete(ctx, id);                                   // heads of another format

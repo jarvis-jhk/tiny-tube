@@ -394,17 +394,33 @@ final class Yt {
                 String s = status == null ? "" : status.optString("status", "");
                 if (!"OK".equals(s)) {
                     String reason = status == null ? "" : status.optString("reason", s);
+                    // No anonymous client gets a members-only or an age-restricted video, and
+                    // no amount of waiting changes that: say so at once, so a download stops
+                    // retrying it for days and the feed can hide it.
+                    if (reason.contains("channel's members")) throw new Blocked(true);
+                    if (status.has("desktopLegacyAgeGateReason")
+                            || reason.contains("confirm your age")
+                            || reason.contains("inappropriate for some users")) {
+                        throw new Blocked(false);
+                    }
                     last = new IOException("not playable: " + reason);
                     continue;
                 }
                 Media m = pick(res, wants1080);
                 if (m.video != null && m.audio != null) return m;
                 last = new IOException("no usable video/audio pair");
+            } catch (Blocked e) {
+                throw e;
             } catch (IOException e) {
                 last = e;
             }
         }
         throw last != null ? last : new IOException("extraction failed");
+    }
+
+    /** Members-only or age-restricted: unplayable without a login (see {@link Db#setBlocked}). */
+    static final class Blocked extends IOException {
+        Blocked(boolean members) { super(members ? "members-only video" : "age-restricted video"); }
     }
 
     private static JSONObject playerVisionOs(String videoId, String visitorData)
@@ -641,6 +657,8 @@ final class Yt {
             if (id.isEmpty()) continue;
             int dur = durationOf(lu);
             if (dur <= 0) continue;                       // LIVE / UPCOMING badge, not a duration
+            // Members only: left out like a Short. It comes in on a later poll once public.
+            if (lu.toString().contains("\"BADGE_MEMBERS_ONLY\"")) continue;
             Vid v = new Vid(id);
             v.dur = dur;
             v.chanId = channelId;
@@ -760,6 +778,8 @@ final class Yt {
         for (JSONObject r : items) {
             String id = r.optString("videoId", "");
             if (id.isEmpty()) continue;
+            JSONArray badges = r.optJSONArray("badges");
+            if (badges != null && badges.toString().contains("_MEMBERS_ONLY")) continue;
             Vid v = new Vid(id);
             v.title = firstString(r.optJSONObject("title"), "text");
             if (v.title.isEmpty()) v.title = runsText(r.optJSONObject("title"));

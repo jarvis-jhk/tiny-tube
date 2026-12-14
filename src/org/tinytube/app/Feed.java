@@ -596,10 +596,7 @@ public final class Feed extends Activity {
         @Override
         public void onClick(View v) {
             if (v == share) {
-                // The short link; opening it elsewhere, a browser included, is the share sheet's job.
-                Intent send = new Intent(Intent.ACTION_SEND).setType("text/plain")
-                        .putExtra(Intent.EXTRA_TEXT, "https://youtu.be/" + vid.id);
-                startActivity(Intent.createChooser(send, null));
+                share(Feed.this, vid.id);
                 return;
             }
             Db db = Db.get(Feed.this);
@@ -684,6 +681,13 @@ public final class Feed extends Activity {
     }
 
     /** m:ss or h:mm:ss, built by hand -- String.format is heavy for something on every row. */
+    /** The short link; opening it elsewhere, a browser included, is the share sheet's job. */
+    static void share(Activity a, String id) {
+        Intent send = new Intent(Intent.ACTION_SEND).setType("text/plain")
+                .putExtra(Intent.EXTRA_TEXT, "https://youtu.be/" + id);
+        a.startActivity(Intent.createChooser(send, null));
+    }
+
     static String clock(int seconds) {
         if (seconds <= 0) return "";
         int h = seconds / 3600, m = (seconds % 3600) / 60, s = seconds % 60;

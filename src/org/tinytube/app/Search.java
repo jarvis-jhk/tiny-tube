@@ -116,14 +116,19 @@ public final class Search extends Activity implements View.OnClickListener,
     };
 
     /**
-     * The plus: this one video joins the feed, dated by its upload. Search only says "3 years
-     * ago", so that estimate goes in first and the channel's RSS, which carries the exact time
-     * for its 15 newest uploads, corrects it afterwards. Without either, it is dated now.
+     * Share sends the short link, as in the feed. The plus: this one video joins the feed,
+     * dated by its upload. Search only says "3 years ago", so that estimate goes in first and
+     * the channel's RSS, which carries the exact time for its 15 newest uploads, corrects it
+     * afterwards. Without either, it is dated now.
      */
     @Override
     public void onClick(View v) {
         final Vid vid = (Vid) v.getTag();
         if (vid == null) return;
+        if (v.getId() == R.id.btn_share) {
+            Feed.share(this, vid.id);
+            return;
+        }
         final Db db = Db.get(this);
         if (vid.known || added.contains(vid.id) || db.isKnown(vid.id)) {
             added.add(vid.id);
@@ -210,17 +215,19 @@ public final class Search extends Activity implements View.OnClickListener,
                 View box = convert.findViewById(R.id.thumb_box);
                 box.setOutlineProvider(ROUNDED);
                 box.setClipToOutline(true);
-                // One action per result, where the feed has its watched button: add to the
+                // Share as in the feed, and where the feed has its watched button: add to the
                 // feed (tap), or subscribe to the channel (long press, confirmed).
                 convert.findViewById(R.id.btn_cache).setVisibility(View.GONE);
                 ImageView add = convert.findViewById(R.id.btn_watch);
                 add.setContentDescription("Add to feed");
                 add.setOnClickListener(Search.this);
                 add.setOnLongClickListener(Search.this);
+                convert.findViewById(R.id.btn_share).setOnClickListener(Search.this);
             }
             Vid v = items.get(position);
             ImageView add = convert.findViewById(R.id.btn_watch);
             add.setTag(v);
+            convert.findViewById(R.id.btn_share).setTag(v);
             boolean inFeed = v.known || added.contains(v.id);
             add.setImageResource(inFeed ? R.drawable.ic_check : R.drawable.ic_plus);
             add.setImageTintList(inFeed ? TINT_ACTIVE : TINT_IDLE);

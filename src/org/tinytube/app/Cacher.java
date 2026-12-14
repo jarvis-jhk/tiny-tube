@@ -604,6 +604,15 @@ public final class Cacher extends Service {
             } catch (Exception e) {
                 if (stopping) return;
                 if (CANCELLED.contains(id)) { delete(this, id); return; }
+                // Not a fault and never fixed by waiting: drop it, unreported, and mark the
+                // video so the feed hides it and an auto channel's slot goes to its next one.
+                if (e instanceof Yt.Blocked) {
+                    Dbg.i("cache: " + id + ": " + e.getMessage() + ", dropping it");
+                    Db.get(this).setBlocked(id, true);
+                    mark(this, id, Db.CACHE_NONE);
+                    delete(this, id);
+                    return;
+                }
                 long onDisk = bytesOnDisk(this, id);
                 boolean moved = onDisk - onDiskBefore >= PROGRESS_MIN;
                 onDiskBefore = onDisk;
